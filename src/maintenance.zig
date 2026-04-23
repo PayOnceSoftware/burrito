@@ -99,10 +99,32 @@ pub fn do_clean_old_versions(install_prefix_path: []const u8, current_install_pa
                 continue;
             }
 
-            // Compare the version, if it's older, delete the directory
+            // Compare the version, if it's older, try to delete the directory.
+            //
+            // Cleanup is BEST-EFFORT. On Windows the previous version's
+            // files are frequently still locked (Defender scans, handle
+            // retention from a recent launch, open Claude Desktop cache
+            // reference), and `deleteTreeAbsolute` then fails with
+            // `AccessDenied`. Previously we propagated that error up
+            // to `main` via `try`, which killed the launcher BEFORE
+            // the BEAM ever started — every Windows upgrade on a
+            // locked-cache box was bricking the app with "Server
+            // disconnected". The BEAM doesn't actually need old
+            // versions gone to function; worst case we leak ~80 MB
+            // per stale version until the next launch wins the lock
+            // race (or an operator deletes the dir by hand).
+            //
+            // Patch landed by infill-partners; see
+            // PayOnceSoftware/burrito branch infill/best-effort-cleanup.
             if (std.SemanticVersion.order(current_install.?.version, other_install.?.version) == .gt) {
-                try std.fs.deleteTreeAbsolute(other_install.?.install_dir_path);
-                logger.log_stderr("Uninstalled older version (v{s})", .{other_install.?.metadata.app_version});
+                if (std.fs.deleteTreeAbsolute(other_install.?.install_dir_path)) |_| {
+                    logger.log_stderr("Uninstalled older version (v{s})", .{other_install.?.metadata.app_version});
+                } else |err| {
+                    logger.log_stderr(
+                        "Skipped uninstall of older version (v{s}) — still locked: {any}",
+                        .{ other_install.?.metadata.app_version, err },
+                    );
+                }
             }
         }
     }
